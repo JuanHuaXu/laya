@@ -958,6 +958,29 @@ def amp_dtype(name: Optional[str]) -> torch.dtype:
     return torch.bfloat16 if name == "bf16" else torch.float16
 
 
+def log_softmax_stable(
+    logits: torch.Tensor,
+    mask: Optional[torch.Tensor] = None,
+    dim: int = -1,
+) -> torch.Tensor:
+    """Numerically accurate log-softmax via the log1p tail-sum formulation.
+
+    Separates the peak entry (whose shifted exp is exactly 1) from the remaining tail entries
+    and evaluates ``log1p(sum_{j != i*} exp(z_j - z_{i*}))`` instead of ``log(1 + tail_sum)``.
+    Prevents float32 catastrophic cancellation on confident rows (where ``tail_sum < 1e-7``)
+    and avoids ``-1e4`` sentinel leakage on masked positions by masking with ``-inf``.
+    """
+    masked = logits.masked_fill(~mask, -torch.inf) if mask is not None else logits
+    peak, index = masked.max(dim=dim, keepdim=True)
+    finite_peak = torch.isfinite(peak)
+    safe_peak = torch.where(finite_peak, peak, torch.zeros_like(peak))
+    shifted = masked - safe_peak
+    # Zero out the peak slot explicitly so autograd does not accumulate (+1 - 1) in float32.
+    shifted = torch.where(finite_peak, shifted.scatter(dim, index, 0.0), shifted)
+    tails = shifted.exp().scatter(dim, index, 0.0)
+    return shifted - tails.sum(dim=dim, keepdim=True).log1p()
+
+
 def collate_items(batch, pad_id: int):
     items = [it for group in batch for it in group]
     if not items:

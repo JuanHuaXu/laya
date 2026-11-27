@@ -33,6 +33,7 @@ from .common import (
     clamp_temperature,
     collate_items,
     ece_score,
+    log_softmax_stable,
     temp_bucket,
     temperature_rejected,
 )
@@ -168,7 +169,7 @@ def _fit_unclamped_temperature(pairs: Sequence, min_n: Optional[int] = None) -> 
         def closure():
             opt.zero_grad()
             scale = log_t.clamp(min=log_lo, max=log_hi).exp()
-            nll = sum(-(t * torch.log_softmax(z / scale, -1)).sum(-1).sum()
+            nll = sum(-(t * log_softmax_stable(z / scale, dim=-1)).sum(-1).sum()
                       for z, t in groups)
             loss = nll / n_rows
             loss.backward()

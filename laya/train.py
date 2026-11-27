@@ -53,6 +53,7 @@ from .common import (
     collate_items,
     ece_score,
     encode_text,
+    log_softmax_stable,
     proper_reward,
     render_options,
     serialize_state,
@@ -71,7 +72,6 @@ COLLAPSE_LOGIT_RANGE = 0.05
 # collapse signal from #963 (training CE stuck at ln 4). The reported training loss is
 # not used: the default `rlcd` objective is not cross-entropy.
 COLLAPSE_CE_REL = 0.02
-_MASKED = -1e4
 
 
 @dataclass
@@ -492,8 +492,9 @@ def split_calibration(items: Sequence[Any], calib_max: int, calib_frac: float,
 
 def soft_ce_loss(logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Cross-entropy against a target distribution, over each row's own options only."""
-    logp = torch.log_softmax(logits.masked_fill(~mask, _MASKED), -1)
-    return -(target * logp * mask).sum(-1).mean()
+    logp = log_softmax_stable(logits, mask=mask, dim=-1)
+    terms = torch.where(mask, target * logp, torch.zeros_like(logp))
+    return -terms.sum(-1).mean()
 
 
 def rlcd_loss(logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor, qtype: torch.Tensor,
@@ -509,7 +510,7 @@ def rlcd_loss(logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor, qt
     eps = torch.randn((samples,) + logits.shape, device=logits.device) * sigma * fmask
     eps = (eps - eps.sum(-1, keepdim=True) / k) * fmask
     z = logits.detach().unsqueeze(0) + eps
-    q = torch.softmax(z.masked_fill(~mask, _MASKED), -1)
+    q = log_softmax_stable(z, mask=mask.unsqueeze(0), dim=-1).exp()
     with torch.no_grad():
         r = proper_reward(q, target.unsqueeze(0), qtype, fmask, w_sph=w_sph, w_rps=w_rps)
         adv = r - r.mean(0, keepdim=True)
